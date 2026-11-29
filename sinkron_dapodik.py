@@ -14,6 +14,11 @@ Perintah:
   py sinkron_dapodik.py tarik            tarik data Dapodik, simpan JSON
   py sinkron_dapodik.py sinkron          tarik lalu kirim ke MySchool
   py sinkron_dapodik.py sinkron --kering tarik saja (sama seperti tarik)
+  py sinkron_dapodik.py sinkron --pratinjau
+                                         kirim untuk DIHITUNG saja:
+                                         MySchool membalas rekap
+                                         (baru/berubah/tetap) TANPA
+                                         menyimpan apa pun
 
 Konfigurasi lewat file .env di folder yang sama (lihat .env.contoh):
   DAPODIK_HOST, DAPODIK_PORT, DAPODIK_TOKEN, DAPODIK_NPSN,
@@ -97,13 +102,20 @@ def http_json(url, token=None, data=None, timeout=120):
 
 
 def ambil_baris(hasil):
-    """WebService Dapodik membungkus data dalam 'rows' (kadang 'data')."""
+    """WebService Dapodik membungkus data dalam 'rows' (kadang 'data').
+
+    Sebagian versi mengirim satu objek (bukan daftar) untuk data tunggal
+    seperti sekolah - dibungkus menjadi daftar satu baris.
+    """
     if isinstance(hasil, list):
         return hasil
     if isinstance(hasil, dict):
         for kunci in ("rows", "data", "result"):
-            if isinstance(hasil.get(kunci), list):
-                return hasil[kunci]
+            nilai = hasil.get(kunci)
+            if isinstance(nilai, list):
+                return nilai
+            if isinstance(nilai, dict) and nilai:
+                return [nilai]
     return []
 
 
@@ -127,21 +139,37 @@ class Dapodik:
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
 
-    def semua_halaman(self, endpoint, limit=100):
+    def semua_halaman(self, endpoint, kunci_unik, limit=100):
+        """Tarik semua halaman dengan dedupe berdasar kunci_unik.
+
+        Sebagian versi Dapodik MENGABAIKAN parameter page/limit dan
+        selalu mengembalikan seluruh data di setiap halaman. Dedupe +
+        berhenti saat halaman tidak memberi baris baru mencegah data
+        yang sama terkumpul berulang kali.
+        """
         hasil = []
+        terlihat = set()
         for page in range(1, BATAS_HALAMAN + 1):
             baris = ambil_baris(self.get(endpoint, page=page, limit=limit))
-            hasil.extend(baris)
-            print(f"  {endpoint} halaman {page}: {len(baris)} baris")
-            if len(baris) < limit:
+            baru = 0
+            for b in baris:
+                k = b.get(kunci_unik) if isinstance(b, dict) else None
+                if k:
+                    if k in terlihat:
+                        continue
+                    terlihat.add(k)
+                hasil.append(b)
+                baru += 1
+            print(f"  {endpoint} halaman {page}: {len(baris)} baris ({baru} baru)")
+            if not baris or len(baris) < limit or baru == 0:
                 break
         return hasil
 
     def peserta_didik(self):
-        return self.semua_halaman("getPesertaDidik")
+        return self.semua_halaman("getPesertaDidik", "peserta_didik_id")
 
     def gtk(self):
-        return self.semua_halaman("getGtk")
+        return self.semua_halaman("getGtk", "ptk_id")
 
     def rombel(self, semester_id):
         return ambil_baris(self.get("getRombonganBelajar", semester_id=semester_id))
@@ -193,20 +221,24 @@ def simpan_json(konfigurasi, paket):
         print(f"  tersimpan: {path} ({len(paket[kunci])} baris)")
 
 
-def perintah_sinkron(konfigurasi, kering):
+def perintah_sinkron(konfigurasi, kering, pratinjau=False):
     paket = tarik_semua(konfigurasi)
     if kering:
         print("Mode --kering: data hanya disimpan sebagai JSON, tidak dikirim.")
         simpan_json(konfigurasi, paket)
         return
+    if pratinjau:
+        paket["pratinjau"] = True
     url = wajib(konfigurasi, "MYSCHOOL_URL").rstrip("/")
     token = wajib(konfigurasi, "MYSCHOOL_TOKEN")
-    print("Mengirim ke MySchool...")
+    print("Mengirim ke MySchool (mode pratinjau - tidak ada yang disimpan)..."
+          if pratinjau else "Mengirim ke MySchool...")
     hasil = http_json(url + "/api/dapodik/sinkron", token=token, data=paket, timeout=600)
     if not hasil.get("ok"):
         print("MySchool menolak kiriman:", hasil)
         sys.exit(1)
-    print("Sinkronisasi BERHASIL. Rekap dari MySchool:")
+    print("PRATINJAU selesai - TIDAK ADA data yang disimpan. Rekap seandainya diterapkan:"
+          if pratinjau else "Sinkronisasi BERHASIL. Rekap dari MySchool:")
     for kunci, nilai in (hasil.get("rekap") or {}).items():
         if kunci == "catatan":
             for catatan in nilai:
@@ -225,7 +257,8 @@ def main():
         elif perintah == "tarik":
             simpan_json(konfigurasi, tarik_semua(konfigurasi))
         elif perintah == "sinkron":
-            perintah_sinkron(konfigurasi, kering="--kering" in args)
+            perintah_sinkron(konfigurasi, kering="--kering" in args,
+                             pratinjau="--pratinjau" in args)
         else:
             print(__doc__)
             sys.exit(2 if perintah else 0)
