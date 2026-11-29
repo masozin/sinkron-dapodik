@@ -171,6 +171,9 @@ class Dapodik:
     def gtk(self):
         return self.semua_halaman("getGtk", "ptk_id")
 
+    def mata_pelajaran(self):
+        return self.semua_halaman("getMataPelajaran", "mata_pelajaran_id")
+
     def rombel(self, semester_id):
         return ambil_baris(self.get("getRombonganBelajar", semester_id=semester_id))
 
@@ -205,16 +208,19 @@ def tarik_semua(konfigurasi):
     gtk = dapodik.gtk()
     print(f"Menarik rombongan belajar semester {semester}...")
     rombel = dapodik.rombel(semester)
-    print(f"Selesai: {len(pd)} peserta didik, {len(gtk)} GTK, {len(rombel)} rombel.")
+    print("Menarik mata pelajaran...")
+    mapel = dapodik.mata_pelajaran()
+    print(f"Selesai: {len(pd)} peserta didik, {len(gtk)} GTK, {len(rombel)} rombel, "
+          f"{len(mapel)} mata pelajaran.")
     return {"semester_dapodik": semester, "gtk": gtk,
-            "peserta_didik": pd, "rombel": rombel}
+            "peserta_didik": pd, "rombel": rombel, "mapel": mapel}
 
 
 def simpan_json(konfigurasi, paket):
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     os.makedirs(folder, exist_ok=True)
     cap = datetime.now().strftime("%Y%m%d-%H%M%S")
-    for kunci in ("gtk", "peserta_didik", "rombel"):
+    for kunci in ("gtk", "peserta_didik", "rombel", "mapel"):
         path = os.path.join(folder, f"{kunci}-{cap}.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(paket[kunci], f, ensure_ascii=False, indent=1)
