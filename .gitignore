@@ -1,0 +1,8 @@
+# File konfigurasi berisi TOKEN RAHASIA - jangan pernah di-commit
+.env
+
+# Hasil tarikan data (berisi data pribadi siswa/guru)
+data/
+
+__pycache__/
+*.pyc
