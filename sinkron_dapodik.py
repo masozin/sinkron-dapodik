@@ -224,6 +224,25 @@ class Dapodik:
         return http_form(url, token=self.token,
                          data={"table": json.dumps(baris), "npsn": self.npsn})
 
+    def post_table_satu(self, baris_satu):
+        """Varian satu baris: 'table' berisi JSON satu objek nilai."""
+        query = urllib.parse.urlencode({"npsn": self.npsn})
+        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
+        return http_form(url, token=self.token,
+                         data={"table": json.dumps(baris_satu), "npsn": self.npsn})
+
+    def post_table_larik(self, baris):
+        """Varian PHP-array: table[0][kolom]=nilai, table[1][kolom]=...
+        sehingga parameter 'table' terbaca sebagai larik baris."""
+        pasangan = []
+        for i, b in enumerate(baris):
+            for k, v in b.items():
+                pasangan.append((f"table[{i}][{k}]", "" if v is None else v))
+        pasangan.append(("npsn", self.npsn))
+        query = urllib.parse.urlencode({"npsn": self.npsn})
+        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
+        return http_form(url, token=self.token, data=pasangan)
+
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
 
@@ -392,6 +411,7 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
     dapodik = Dapodik(konfigurasi)
     laporan = []
     gaya = None  # gaya kirim yang diterima WebService; dicari pada pengampu pertama
+    gaya_nilai = None  # gaya postNilai: 'larik' (table[i][kolom]) atau 'perbaris'
     for p in paket:
         label = f"{p.get('rombel')} - {p.get('mapel')}"
         print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
@@ -464,21 +484,40 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                 "semester": p["semester_ke"],
                 **audit,
             })
-        try:
-            balas_nilai = dapodik.post_table(baris)
-        except RuntimeError as e:
-            print(f"  postNilai GAGAL: {e}")
-            laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
-                            "jumlah": 0, "pesan": f"postNilai gagal: {e}"[:900]})
-            continue
-        print(f"  postNilai -> {json.dumps(balas_nilai, ensure_ascii=False)[:200]}")
-        sukses = balasan_sukses(balas_nilai)
+        sukses = False
+        pesan_nilai = ""
+        for calon in ([gaya_nilai] if gaya_nilai else ["larik", "perbaris"]):
+            try:
+                if calon == "larik":
+                    balas_nilai = dapodik.post_table_larik(baris)
+                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
+                    print(f"  postNilai gaya larik -> {pesan_nilai[:200]}")
+                    sukses = balasan_sukses(balas_nilai)
+                else:
+                    sukses = True
+                    for b in baris:
+                        balas_satu = dapodik.post_table_satu(b)
+                        if not balasan_sukses(balas_satu):
+                            sukses = False
+                            pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
+                            print(f"  postNilai perbaris gagal: {pesan_nilai[:200]}")
+                            break
+                    if sukses:
+                        print(f"  postNilai gaya perbaris -> {len(baris)} baris terkirim")
+            except RuntimeError as e:
+                print(f"  postNilai gaya {calon} GAGAL: {e}")
+                sukses = False
+                pesan_nilai = str(e)
+            if sukses:
+                if gaya_nilai is None:
+                    gaya_nilai = calon
+                    print(f"  (gaya postNilai yang diterima Dapodik: {gaya_nilai})")
+                break
         laporan.append({"pengampu_id": p["pengampu_id"], "sukses": sukses,
                         "jumlah": len(baris) if sukses else 0,
                         "pesan": ("Terkirim via agen kirim-nilai."
                                   if sukses else
-                                  "Dapodik menolak nilai: "
-                                  + json.dumps(balas_nilai, ensure_ascii=False))[:900]})
+                                  "Dapodik menolak nilai: " + pesan_nilai)[:900]})
 
     print("Melaporkan hasil ke MySchool...")
     balas = http_json(url + "/api/dapodik/nilai/lapor", token=token,
