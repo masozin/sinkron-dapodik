@@ -377,6 +377,15 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
     for p in paket:
         label = f"{p.get('rombel')} - {p.get('mapel')}"
         print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
+        sekarang = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        updater = p.get("updater_id") or "00000000-0000-4000-8000-000000000001"
+        audit = {
+            "create_date": sekarang,
+            "last_update": sekarang,
+            "last_sync": sekarang,
+            "soft_delete": 0,
+            "updater_id": updater,
+        }
         matev = {
             "id_evaluasi": p["id_evaluasi"],
             "nm_mata_evaluasi": p["nm_mata_evaluasi"],
@@ -388,6 +397,7 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
             "pembelajaran_id": p["pembelajaran_id"],
             "semester_id": p["semester_id"],
             "semester": p["semester_ke"],
+            **audit,
         }
         balas_matev = None
         balasan_terakhir = ""
@@ -429,6 +439,7 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                 "rapor_ke": n.get("rapor_ke", 1),
                 "semester_id": p["semester_id"],
                 "semester": p["semester_ke"],
+                **audit,
             })
         try:
             if gaya == "json":
