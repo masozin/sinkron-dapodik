@@ -185,9 +185,26 @@ class Dapodik:
         return http_json(url, token=self.token)
 
     def post(self, endpoint, **params):
+        """POST form-urlencoded (gaya awal; ternyata tidak dibaca
+        WebService untuk postMatevRapor - lihat post_json)."""
         params.setdefault("npsn", self.npsn)
         url = f"http://{self.host}:{self.port}{self.base}/{endpoint}"
         return http_form(url, token=self.token, data=params)
+
+    def post_json(self, endpoint, objek):
+        """POST dengan badan JSON; npsn di query string seperti GET."""
+        query = urllib.parse.urlencode({"npsn": self.npsn})
+        url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
+        badan = dict(objek)
+        badan.setdefault("npsn", self.npsn)
+        return http_json(url, token=self.token, data=badan)
+
+    def post_query(self, endpoint, **params):
+        """POST tanpa badan berarti; semua parameter di query string."""
+        params.setdefault("npsn", self.npsn)
+        query = urllib.parse.urlencode(params)
+        url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
+        return http_form(url, token=self.token, data={})
 
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
@@ -356,34 +373,48 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
 
     dapodik = Dapodik(konfigurasi)
     laporan = []
+    gaya = None  # gaya kirim yang diterima WebService; dicari pada pengampu pertama
     for p in paket:
         label = f"{p.get('rombel')} - {p.get('mapel')}"
         print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
-        try:
-            balas_matev = dapodik.post(
-                "postMatevRapor",
-                id_evaluasi=p["id_evaluasi"],
-                nm_mata_evaluasi=p["nm_mata_evaluasi"],
-                a_dari_template=0,
-                no_urut=1,
-                kkm_kognitif=p["kkm_kognitif"],
-                rombongan_belajar_id=p["rombongan_belajar_id"],
-                mata_pelajaran_id=p["mata_pelajaran_id"],
-                pembelajaran_id=p["pembelajaran_id"],
-                semester_id=p["semester_id"],
-                semester=p["semester_ke"],
-            )
-        except RuntimeError as e:
-            print(f"  postMatevRapor GAGAL: {e}")
-            laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
-                            "jumlah": 0, "pesan": f"postMatevRapor gagal: {e}"[:900]})
-            continue
-        print(f"  postMatevRapor -> {json.dumps(balas_matev, ensure_ascii=False)[:200]}")
-        if not balasan_sukses(balas_matev):
+        matev = {
+            "id_evaluasi": p["id_evaluasi"],
+            "nm_mata_evaluasi": p["nm_mata_evaluasi"],
+            "a_dari_template": 0,
+            "no_urut": 1,
+            "kkm_kognitif": p["kkm_kognitif"],
+            "rombongan_belajar_id": p["rombongan_belajar_id"],
+            "mata_pelajaran_id": p["mata_pelajaran_id"],
+            "pembelajaran_id": p["pembelajaran_id"],
+            "semester_id": p["semester_id"],
+            "semester": p["semester_ke"],
+        }
+        balas_matev = None
+        balasan_terakhir = ""
+        for calon in ([gaya] if gaya else ["json", "query", "form"]):
+            try:
+                if calon == "json":
+                    calon_balas = dapodik.post_json("postMatevRapor", matev)
+                elif calon == "query":
+                    calon_balas = dapodik.post_query("postMatevRapor", **matev)
+                else:
+                    calon_balas = dapodik.post("postMatevRapor", **matev)
+            except RuntimeError as e:
+                print(f"  postMatevRapor gaya {calon} GAGAL: {e}")
+                balasan_terakhir = str(e)
+                continue
+            balasan_terakhir = json.dumps(calon_balas, ensure_ascii=False)
+            print(f"  postMatevRapor gaya {calon} -> {balasan_terakhir[:200]}")
+            if balasan_sukses(calon_balas):
+                balas_matev = calon_balas
+                if gaya is None:
+                    gaya = calon
+                    print(f"  (gaya kirim yang diterima Dapodik: {gaya})")
+                break
+        if balas_matev is None:
             laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
                             "jumlah": 0,
-                            "pesan": ("Dapodik menolak matev: "
-                                      + json.dumps(balas_matev, ensure_ascii=False))[:900]})
+                            "pesan": ("Dapodik menolak matev: " + balasan_terakhir)[:900]})
             continue
         baris = []
         for n in p.get("nilai") or []:
@@ -400,7 +431,12 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                 "semester": p["semester_ke"],
             })
         try:
-            balas_nilai = dapodik.post("postNilai", table=json.dumps(baris))
+            if gaya == "json":
+                balas_nilai = dapodik.post_json("postNilai", {"table": baris})
+            elif gaya == "query":
+                balas_nilai = dapodik.post_query("postNilai", table=json.dumps(baris))
+            else:
+                balas_nilai = dapodik.post("postNilai", table=json.dumps(baris))
         except RuntimeError as e:
             print(f"  postNilai GAGAL: {e}")
             laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
