@@ -403,19 +403,41 @@ def perintah_sinkron(konfigurasi, kering, pratinjau=False):
 
 
 def perintah_cek_nilai(konfigurasi):
-    """Diagnosis: tanya balik ke WebService apa isi matev_rapor dan
-    nilai_rapor semester ini menurut Dapodik sendiri."""
+    """Diagnosis: tanya balik ke WebService apa isi matev_rapor
+    semester ini menurut Dapodik sendiri, lalu terjemahkan GUID
+    rombel/pembelajaran menjadi nama dari data rombel."""
     dapodik = Dapodik(konfigurasi)
     semester = wajib(konfigurasi, "SEMESTER_DAPODIK")
-    for endpoint in ("getMatevNilai",):
-        try:
-            hasil = dapodik.get(endpoint, semester_id=semester)
-            baris = ambil_baris(hasil)
-            print(f"{endpoint}: {len(baris)} baris")
-            for b in baris[:5]:
-                print("  ", json.dumps(b, ensure_ascii=False)[:900])
-        except RuntimeError as e:
-            print(f"{endpoint}: GAGAL - {e}")
+    try:
+        baris = ambil_baris(dapodik.get("getMatevNilai", semester_id=semester))
+    except RuntimeError as e:
+        print(f"getMatevNilai: GAGAL - {e}")
+        return
+    print(f"getMatevNilai: {len(baris)} baris")
+    for b in baris[:5]:
+        print("  ", json.dumps(b, ensure_ascii=False)[:900])
+
+    peta_rombel, peta_pb = {}, {}
+    try:
+        for rb in ambil_baris(dapodik.get("getRombonganBelajar",
+                                          semester_id=semester)):
+            rid = rb.get("rombongan_belajar_id")
+            if rid:
+                peta_rombel[rid] = rb.get("nama") or rb.get("nama_rombel") or "?"
+            for pb in rb.get("pembelajaran") or []:
+                pid = pb.get("pembelajaran_id")
+                if pid:
+                    peta_pb[pid] = (pb.get("nama_mata_pelajaran") or "?"
+                                    ) + f" @ {peta_rombel.get(rid, '?')}"
+    except RuntimeError as e:
+        print(f"(peta rombel gagal dimuat: {e})")
+        return
+    for b in baris[:5]:
+        rid = b.get("rombongan_belajar_id")
+        pid = b.get("pembelajaran_id")
+        print(f"  -> matev {b.get('nm_mata_evaluasi')}: rombel "
+              f"{peta_rombel.get(rid, 'GUID TAK DIKENAL ' + str(rid))}; "
+              f"pembelajaran {peta_pb.get(pid, 'kosong/tak dikenal')}")
 
 
 def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
