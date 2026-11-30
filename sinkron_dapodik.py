@@ -230,6 +230,15 @@ class Dapodik:
         return http_form(url, token=self.token,
                          data={"table": json.dumps(baris), "npsn": self.npsn})
 
+    def post_nilai_baru(self, baris, satu=False):
+        """Kontrak asli postNilai (dari SDK Dapodik komunitas):
+        parameter query 'table' adalah NAMA tabel tujuan ('rapor'),
+        sedangkan baris-baris nilai dikirim sebagai badan JSON -
+        daftar baris sekaligus, atau satu objek per panggilan."""
+        query = urllib.parse.urlencode({"npsn": self.npsn, "table": "rapor"})
+        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
+        return http_json(url, token=self.token, data=baris)
+
     def post_table_query(self, baris):
         """Varian: 'table' (JSON daftar baris) di QUERY string, POST
         berbadan kosong - penangan nilai mungkin membaca $_GET."""
@@ -398,7 +407,7 @@ def perintah_cek_nilai(konfigurasi):
     nilai_rapor semester ini menurut Dapodik sendiri."""
     dapodik = Dapodik(konfigurasi)
     semester = wajib(konfigurasi, "SEMESTER_DAPODIK")
-    for endpoint in ("getMatevRapor", "getNilaiRapor"):
+    for endpoint in ("getMatevNilai",):
         try:
             hasil = dapodik.get(endpoint, semester_id=semester)
             baris = ambil_baris(hasil)
@@ -543,9 +552,25 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
             })
         sukses = False
         pesan_nilai = ""
-        for calon in ([gaya_nilai] if gaya_nilai else ["query_table", "lapangan", "bungkus", "larik", "perbaris"]):
+        for calon in ([gaya_nilai] if gaya_nilai else ["json_rapor_list", "json_rapor_satu", "lapangan", "larik", "perbaris"]):
             try:
-                if calon == "query_table":
+                if calon == "json_rapor_list":
+                    balas_nilai = dapodik.post_nilai_baru(baris)
+                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
+                    print(f"  postNilai gaya json_rapor_list -> {pesan_nilai[:200]}")
+                    sukses = balasan_sukses(balas_nilai)
+                elif calon == "json_rapor_satu":
+                    sukses = True
+                    for b in baris:
+                        balas_satu = dapodik.post_nilai_baru(b, satu=True)
+                        if not balasan_sukses(balas_satu):
+                            sukses = False
+                            pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
+                            print(f"  postNilai json_rapor_satu gagal: {pesan_nilai[:200]}")
+                            break
+                    if sukses:
+                        print(f"  postNilai gaya json_rapor_satu -> {len(baris)} baris terkirim")
+                elif calon == "query_table":
                     balas_nilai = dapodik.post_table_query(baris)
                     pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
                     print(f"  postNilai gaya query_table -> {pesan_nilai[:200]}")
