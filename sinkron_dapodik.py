@@ -507,17 +507,17 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
         matev = {
             "id_evaluasi": p["id_evaluasi"],
             "nm_mata_evaluasi": p["nm_mata_evaluasi"],
-            "a_dari_template": 0,
+            # Meniru persis matev buatan aplikasi Dapodik sendiri
+            # (terverifikasi dari matev manual Kelas 2.B, 2026-11-30):
+            # a_dari_template 1, kkm_psikomotorik 0, dan untuk mapel
+            # wali kelas pembelajaran_id = pembelajaran Guru Kelas.
+            "a_dari_template": 1,
             "no_urut": 1,
             "kkm_kognitif": p["kkm_kognitif"],
+            "kkm_psikomotorik": 0,
             "rombongan_belajar_id": p["rombongan_belajar_id"],
             "mata_pelajaran_id": p["mata_pelajaran_id"],
-            # Mapel wali kelas: pembelajaran_id dikosongkan - di
-            # Dapodik pembelajaran Guru Kelas berpasangan dengan
-            # mapel Guru Kelas itu sendiri, jadi matev bermapel
-            # lain yang menunjuknya tersembunyi dari daftar aplikasi.
-            "pembelajaran_id": (None if p.get("pembelajaran_guru_kelas")
-                                else p["pembelajaran_id"]),
+            "pembelajaran_id": p["pembelajaran_id"],
             "semester_id": p["semester_id"],
             "semester": p["semester_ke"],
             **audit,
