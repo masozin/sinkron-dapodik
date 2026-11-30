@@ -221,69 +221,14 @@ class Dapodik:
         url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
         return http_form(url, token=self.token, data={})
 
-    def post_table(self, baris):
-        """postNilai membaca parameter 'table' (bukan badan JSON):
-        kirim sebagai field form berisi JSON string baris nilai.
-        Balasannya teks gaya PHP, ditampung http_form sebagai raw."""
-        query = urllib.parse.urlencode({"npsn": self.npsn})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token,
-                         data={"table": json.dumps(baris), "npsn": self.npsn})
-
-    def post_nilai_baru(self, baris, satu=False):
-        """Kontrak asli postNilai (dari SDK Dapodik komunitas):
-        parameter query 'table' adalah NAMA tabel tujuan ('rapor'),
-        sedangkan baris-baris nilai dikirim sebagai badan JSON -
-        daftar baris sekaligus, atau satu objek per panggilan."""
+    def post_nilai_baru(self, baris_satu):
+        """Kontrak postNilai yang terbukti live (2026-11-30): query
+        'table' adalah NAMA tabel tujuan ('rapor'), badan JSON berisi
+        SATU objek baris nilai per panggilan. Daftar baris sekaligus
+        ditolak server dengan INSERT kosong."""
         query = urllib.parse.urlencode({"npsn": self.npsn, "table": "rapor"})
         url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_json(url, token=self.token, data=baris)
-
-    def post_table_query(self, baris):
-        """Varian: 'table' (JSON daftar baris) di QUERY string, POST
-        berbadan kosong - penangan nilai mungkin membaca $_GET."""
-        query = urllib.parse.urlencode(
-            {"npsn": self.npsn, "table": json.dumps(baris)})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token, data={})
-
-    def post_nilai_lapangan(self, baris_satu):
-        """Varian: kolom-kolom nilai sebagai parameter form tingkat
-        atas (satu baris per panggilan) + parameter table pengiring."""
-        data = {k: ("" if v is None else v) for k, v in baris_satu.items()}
-        data["table"] = json.dumps(baris_satu)
-        data["npsn"] = self.npsn
-        query = urllib.parse.urlencode({"npsn": self.npsn})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token, data=data)
-
-    def post_table_bungkus(self, baris):
-        """Varian: 'table' berisi JSON dari objek {'table': [baris]}
-        (bungkus ganda, jaga-jaga penangannya membongkar dua lapis)."""
-        query = urllib.parse.urlencode({"npsn": self.npsn})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token,
-                         data={"table": json.dumps({"table": baris}),
-                               "npsn": self.npsn})
-
-    def post_table_satu(self, baris_satu):
-        """Varian satu baris: 'table' berisi JSON satu objek nilai."""
-        query = urllib.parse.urlencode({"npsn": self.npsn})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token,
-                         data={"table": json.dumps(baris_satu), "npsn": self.npsn})
-
-    def post_table_larik(self, baris):
-        """Varian PHP-array: table[0][kolom]=nilai, table[1][kolom]=...
-        sehingga parameter 'table' terbaca sebagai larik baris."""
-        pasangan = []
-        for i, b in enumerate(baris):
-            for k, v in b.items():
-                pasangan.append((f"table[{i}][{k}]", "" if v is None else v))
-        pasangan.append(("npsn", self.npsn))
-        query = urllib.parse.urlencode({"npsn": self.npsn})
-        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
-        return http_form(url, token=self.token, data=pasangan)
+        return http_json(url, token=self.token, data=baris_satu)
 
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
@@ -491,7 +436,6 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
     dapodik = Dapodik(konfigurasi)
     laporan = []
     gaya = None  # gaya kirim yang diterima WebService; dicari pada pengampu pertama
-    gaya_nilai = None  # gaya postNilai yang diterima: json_list/json_table/larik/perbaris
     for p in paket:
         label = f"{p.get('rombel')} - {p.get('mapel')}"
         print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
@@ -572,72 +516,24 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                 "pembelajaran_id": p["pembelajaran_id"],
                 **audit,
             })
-        sukses = False
+        # postNilai: satu objek baris per panggilan, query table=rapor
+        # (kontrak terbukti live 2026-11-30; daftar baris ditolak).
+        sukses = True
         pesan_nilai = ""
-        for calon in ([gaya_nilai] if gaya_nilai else ["json_rapor_list", "json_rapor_satu", "lapangan", "larik", "perbaris"]):
-            try:
-                if calon == "json_rapor_list":
-                    balas_nilai = dapodik.post_nilai_baru(baris)
-                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
-                    print(f"  postNilai gaya json_rapor_list -> {pesan_nilai[:200]}")
-                    sukses = balasan_sukses(balas_nilai)
-                elif calon == "json_rapor_satu":
-                    sukses = True
-                    for b in baris:
-                        balas_satu = dapodik.post_nilai_baru(b, satu=True)
-                        if not balasan_sukses(balas_satu):
-                            sukses = False
-                            pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
-                            print(f"  postNilai json_rapor_satu gagal: {pesan_nilai[:200]}")
-                            break
-                    if sukses:
-                        print(f"  postNilai gaya json_rapor_satu -> {len(baris)} baris terkirim")
-                elif calon == "query_table":
-                    balas_nilai = dapodik.post_table_query(baris)
-                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
-                    print(f"  postNilai gaya query_table -> {pesan_nilai[:200]}")
-                    sukses = balasan_sukses(balas_nilai)
-                elif calon == "lapangan":
-                    sukses = True
-                    for b in baris:
-                        balas_satu = dapodik.post_nilai_lapangan(b)
-                        if not balasan_sukses(balas_satu):
-                            sukses = False
-                            pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
-                            print(f"  postNilai lapangan gagal: {pesan_nilai[:200]}")
-                            break
-                    if sukses:
-                        print(f"  postNilai gaya lapangan -> {len(baris)} baris terkirim")
-                elif calon == "bungkus":
-                    balas_nilai = dapodik.post_table_bungkus(baris)
-                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
-                    print(f"  postNilai gaya bungkus -> {pesan_nilai[:200]}")
-                    sukses = balasan_sukses(balas_nilai)
-                elif calon == "larik":
-                    balas_nilai = dapodik.post_table_larik(baris)
-                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
-                    print(f"  postNilai gaya larik -> {pesan_nilai[:200]}")
-                    sukses = balasan_sukses(balas_nilai)
-                else:
-                    sukses = True
-                    for b in baris:
-                        balas_satu = dapodik.post_table_satu(b)
-                        if not balasan_sukses(balas_satu):
-                            sukses = False
-                            pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
-                            print(f"  postNilai perbaris gagal: {pesan_nilai[:200]}")
-                            break
-                    if sukses:
-                        print(f"  postNilai gaya perbaris -> {len(baris)} baris terkirim")
-            except RuntimeError as e:
-                print(f"  postNilai gaya {calon} GAGAL: {e}")
-                sukses = False
-                pesan_nilai = str(e)
-            if sukses:
-                if gaya_nilai is None:
-                    gaya_nilai = calon
-                    print(f"  (gaya postNilai yang diterima Dapodik: {gaya_nilai})")
-                break
+        try:
+            for b in baris:
+                balas_satu = dapodik.post_nilai_baru(b)
+                if not balasan_sukses(balas_satu):
+                    sukses = False
+                    pesan_nilai = json.dumps(balas_satu, ensure_ascii=False)
+                    print(f"  postNilai gagal: {pesan_nilai[:200]}")
+                    break
+        except RuntimeError as e:
+            sukses = False
+            pesan_nilai = str(e)
+            print(f"  postNilai GAGAL: {e}")
+        if sukses:
+            print(f"  postNilai -> {len(baris)} baris terkirim")
         laporan.append({"pengampu_id": p["pengampu_id"], "sukses": sukses,
                         "jumlah": len(baris) if sukses else 0,
                         "pesan": ("Terkirim via agen kirim-nilai."
