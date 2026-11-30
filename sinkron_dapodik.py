@@ -19,10 +19,19 @@ Perintah:
                                          MySchool membalas rekap
                                          (baru/berubah/tetap) TANPA
                                          menyimpan apa pun
+  py sinkron_dapodik.py kirim-nilai      kirim nilai rapor FINAL dari
+                                         MySchool ke Dapodik
+                                         (postMatevRapor + postNilai)
+  py sinkron_dapodik.py kirim-nilai --kering
+                                         tampilkan paket nilai saja,
+                                         TIDAK mengirim ke Dapodik
+  py sinkron_dapodik.py kirim-nilai --rombel "Kelas 1"
+                                         batasi satu rombel (uji coba)
 
 Konfigurasi lewat file .env di folder yang sama (lihat .env.contoh):
   DAPODIK_HOST, DAPODIK_PORT, DAPODIK_TOKEN, DAPODIK_NPSN,
   SEMESTER_DAPODIK, MYSCHOOL_URL, MYSCHOOL_TOKEN
+  KKM_KOGNITIF (pilihan, bawaan 70) - KKM untuk kirim nilai.
 
 Hanya memakai pustaka standar Python (3.10+), tanpa pip install.
 """
@@ -101,6 +110,45 @@ def http_json(url, token=None, data=None, timeout=120):
         raise RuntimeError(f"Balasan bukan JSON dari {url} -> {teks[:300]}")
 
 
+def http_form(url, token=None, data=None, timeout=120):
+    """POST form-urlencoded (gaya WebService Dapodik untuk post*).
+
+    Balasan diuraikan sebagai JSON bila bisa; bila bukan JSON,
+    teks mentahnya dikembalikan sebagai {'raw': ...} supaya
+    pemanggil tetap dapat menampilkannya untuk diagnosis.
+    """
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    body = urllib.parse.urlencode(data or {}).encode("utf-8")
+    headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            teks = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        teks = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code} dari {url} -> {teks[:300]}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Tidak bisa menghubungi {url} -> {e.reason}")
+    try:
+        return json.loads(teks)
+    except json.JSONDecodeError:
+        return {"raw": teks}
+
+
+def balasan_sukses(hasil):
+    """Nilai sukses dari balasan WebService Dapodik yang bentuknya
+    bisa berbeda antar versi: kunci 'success' bila ada; selain itu
+    dianggap sukses selama tidak ada kunci 'error' yang terisi."""
+    if isinstance(hasil, dict):
+        if "success" in hasil:
+            return bool(hasil["success"])
+        if hasil.get("error"):
+            return False
+    return True
+
+
 def ambil_baris(hasil):
     """WebService Dapodik membungkus data dalam 'rows' (kadang 'data').
 
@@ -135,6 +183,11 @@ class Dapodik:
         query = urllib.parse.urlencode(params)
         url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
         return http_json(url, token=self.token)
+
+    def post(self, endpoint, **params):
+        params.setdefault("npsn", self.npsn)
+        url = f"http://{self.host}:{self.port}{self.base}/{endpoint}"
+        return http_form(url, token=self.token, data=params)
 
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
@@ -253,6 +306,124 @@ def perintah_sinkron(konfigurasi, kering, pratinjau=False):
             print(f"  {kunci}: {nilai}")
 
 
+def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
+    """Kirim nilai rapor FINAL dari MySchool ke Dapodik.
+
+    Alur: ambil paket dari MySchool -> per pengampu POST
+    postMatevRapor lalu postNilai ke WebService Dapodik ->
+    laporkan hasil per pengampu kembali ke MySchool.
+    """
+    url = wajib(konfigurasi, "MYSCHOOL_URL").rstrip("/")
+    token = wajib(konfigurasi, "MYSCHOOL_TOKEN")
+    semester = wajib(konfigurasi, "SEMESTER_DAPODIK")
+    kkm = konfigurasi.get("KKM_KOGNITIF") or "70"
+    print(f"Mengambil paket nilai semester {semester} dari MySchool (KKM {kkm})...")
+    hasil = http_json(
+        url + f"/api/dapodik/nilai?semester_dapodik={semester}&kkm={kkm}",
+        token=token, timeout=300)
+    if not hasil.get("ok"):
+        print("MySchool menolak permintaan paket:", hasil)
+        sys.exit(1)
+    ringkasan = hasil.get("ringkasan") or {}
+    print(f"Paket: {ringkasan.get('pengampu_siap', 0)} pengampu siap, "
+          f"{ringkasan.get('total_nilai', 0)} nilai.")
+    for b in hasil.get("belum_siap") or []:
+        print(f"  BELUM SIAP: {b.get('rombel')} - {b.get('mapel')} "
+              f"({b.get('guru')}): kurang {', '.join(b.get('kurang') or [])}")
+
+    paket = hasil.get("paket") or []
+    if rombel_saring:
+        saring = rombel_saring.lower()
+        paket = [p for p in paket if saring in (p.get("rombel") or "").lower()]
+        print(f"Saringan rombel '{rombel_saring}': {len(paket)} pengampu terpilih.")
+    if not paket:
+        print("Tidak ada pengampu yang dikirim.")
+        return
+
+    if kering:
+        print("Mode --kering: TIDAK ada yang dikirim ke Dapodik. Isi paket:")
+        for p in paket:
+            print(f"  {p.get('rombel')} - {p.get('mapel')} ({p.get('guru')}): "
+                  f"{len(p.get('nilai') or [])} nilai, evaluasi {p.get('id_evaluasi')}")
+            for n in (p.get("nilai") or [])[:2]:
+                ket = (n.get("ket_kognitif") or "")[:60]
+                print(f"    contoh: {n.get('nama_siswa')}: angka "
+                      f"{n.get('nilai_kognitif_angka')} huruf {n.get('nilai_kognitif_huruf')} "
+                      f"ket '{ket}'")
+            if p.get("siswa_dilewati"):
+                print(f"    ({p['siswa_dilewati']} siswa dilewati: belum ada GUID anggota)")
+        return
+
+    dapodik = Dapodik(konfigurasi)
+    laporan = []
+    for p in paket:
+        label = f"{p.get('rombel')} - {p.get('mapel')}"
+        print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
+        try:
+            balas_matev = dapodik.post(
+                "postMatevRapor",
+                id_evaluasi=p["id_evaluasi"],
+                nm_mata_evaluasi=p["nm_mata_evaluasi"],
+                a_dari_template=0,
+                no_urut=1,
+                kkm_kognitif=p["kkm_kognitif"],
+                rombongan_belajar_id=p["rombongan_belajar_id"],
+                mata_pelajaran_id=p["mata_pelajaran_id"],
+                pembelajaran_id=p["pembelajaran_id"],
+                semester_id=p["semester_id"],
+                semester=p["semester_ke"],
+            )
+        except RuntimeError as e:
+            print(f"  postMatevRapor GAGAL: {e}")
+            laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
+                            "jumlah": 0, "pesan": f"postMatevRapor gagal: {e}"[:900]})
+            continue
+        print(f"  postMatevRapor -> {json.dumps(balas_matev, ensure_ascii=False)[:200]}")
+        if not balasan_sukses(balas_matev):
+            laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
+                            "jumlah": 0,
+                            "pesan": ("Dapodik menolak matev: "
+                                      + json.dumps(balas_matev, ensure_ascii=False))[:900]})
+            continue
+        baris = []
+        for n in p.get("nilai") or []:
+            baris.append({
+                "nilai_id": n["nilai_id"],
+                "id_evaluasi": n["id_evaluasi"],
+                "anggota_rombel_id": n["anggota_rombel_id"],
+                "nilai_kognitif_angka": n["nilai_kognitif_angka"],
+                "nilai_kognitif_huruf": n["nilai_kognitif_huruf"],
+                "ket_kognitif": n.get("ket_kognitif"),
+                "a_beku": n.get("a_beku", 1),
+                "rapor_ke": n.get("rapor_ke", 1),
+                "semester_id": p["semester_id"],
+                "semester": p["semester_ke"],
+            })
+        try:
+            balas_nilai = dapodik.post("postNilai", table=json.dumps(baris))
+        except RuntimeError as e:
+            print(f"  postNilai GAGAL: {e}")
+            laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
+                            "jumlah": 0, "pesan": f"postNilai gagal: {e}"[:900]})
+            continue
+        print(f"  postNilai -> {json.dumps(balas_nilai, ensure_ascii=False)[:200]}")
+        sukses = balasan_sukses(balas_nilai)
+        laporan.append({"pengampu_id": p["pengampu_id"], "sukses": sukses,
+                        "jumlah": len(baris) if sukses else 0,
+                        "pesan": ("Terkirim via agen kirim-nilai."
+                                  if sukses else
+                                  "Dapodik menolak nilai: "
+                                  + json.dumps(balas_nilai, ensure_ascii=False))[:900]})
+
+    print("Melaporkan hasil ke MySchool...")
+    balas = http_json(url + "/api/dapodik/nilai/lapor", token=token,
+                      data={"semester_dapodik": semester, "hasil": laporan},
+                      timeout=300)
+    berhasil = sum(1 for l in laporan if l["sukses"])
+    print(f"Selesai: {berhasil} dari {len(laporan)} pengampu terkirim. "
+          f"Laporan tercatat di MySchool: {balas.get('tercatat')}")
+
+
 def main():
     konfigurasi = muat_konfigurasi()
     args = sys.argv[1:]
@@ -265,6 +436,14 @@ def main():
         elif perintah == "sinkron":
             perintah_sinkron(konfigurasi, kering="--kering" in args,
                              pratinjau="--pratinjau" in args)
+        elif perintah == "kirim-nilai":
+            rombel = None
+            if "--rombel" in args:
+                i = args.index("--rombel")
+                if i + 1 < len(args):
+                    rombel = args[i + 1]
+            perintah_kirim_nilai(konfigurasi, kering="--kering" in args,
+                                 rombel_saring=rombel)
         else:
             print(__doc__)
             sys.exit(2 if perintah else 0)

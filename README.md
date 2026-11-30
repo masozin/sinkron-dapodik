@@ -26,12 +26,26 @@ py sinkron_dapodik.py tes               # tes koneksi dua sisi
 py sinkron_dapodik.py tarik             # tarik & simpan JSON di folder data/
 py sinkron_dapodik.py sinkron --kering  # sama seperti tarik (uji aman)
 py sinkron_dapodik.py sinkron           # tarik + kirim ke MySchool
+py sinkron_dapodik.py kirim-nilai --kering   # lihat paket nilai FINAL, tanpa mengirim
+py sinkron_dapodik.py kirim-nilai --rombel "Kelas 1"  # kirim satu rombel (uji pertama)
+py sinkron_dapodik.py kirim-nilai       # kirim nilai FINAL ke Dapodik
 ```
 
 Urutan uji yang disarankan pertama kali: `tes` → `sinkron --kering`
 (periksa isi JSON-nya) → `sinkron`. Hasil sinkron dicetak sebagai
 rekap: berapa PTK teradopsi, siswa baru/diadopsi/diperbarui,
 rombel dan anggota yang terbentuk, plus catatan baris yang dilewati.
+
+Untuk `kirim-nilai` (eRapor Fase 2): agen mengambil paket nilai
+berstatus FINAL dari MySchool, lalu per pengampu mengirim
+`postMatevRapor` dan `postNilai` ke WebService Dapodik, dan
+melaporkan hasilnya kembali ke MySchool (terlihat di menu
+eRapor → Kirim ke Dapodik). KKM kognitif diatur lewat
+`KKM_KOGNITIF` di `.env` (bawaan 70). Urutan uji: `--kering`
+dulu, lalu `--rombel` untuk SATU rombel dan periksa hasilnya
+di aplikasi Dapodik, baru kirim semuanya. Kirim ulang aman:
+id_evaluasi per pengampu disimpan MySchool sehingga evaluasi
+yang sama diperbarui, bukan diduplikasi.
 
 ## Catatan perilaku
 
