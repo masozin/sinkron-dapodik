@@ -38,6 +38,7 @@ Hanya memakai pustaka standar Python (3.10+), tanpa pip install.
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -139,12 +140,20 @@ def http_form(url, token=None, data=None, timeout=120):
 
 def balasan_sukses(hasil):
     """Nilai sukses dari balasan WebService Dapodik yang bentuknya
-    bisa berbeda antar versi: kunci 'success' bila ada; selain itu
-    dianggap sukses selama tidak ada kunci 'error' yang terisi."""
+    bisa berbeda antar versi: kunci 'success' bila ada; balasan
+    teks gaya PHP (kurung kurawal + kutip tunggal, seperti
+    postNilai) diuraikan dari pola 'success': true/false; selain
+    itu dianggap sukses selama tidak ada kunci 'error' terisi."""
     if isinstance(hasil, dict):
         if "success" in hasil:
             return bool(hasil["success"])
         if hasil.get("error"):
+            return False
+        mentah = hasil.get("raw")
+        if isinstance(mentah, str):
+            m = re.search(r"'success'\s*:\s*(true|false)", mentah)
+            if m:
+                return m.group(1) == "true"
             return False
     return True
 
@@ -205,6 +214,15 @@ class Dapodik:
         query = urllib.parse.urlencode(params)
         url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
         return http_form(url, token=self.token, data={})
+
+    def post_table(self, baris):
+        """postNilai membaca parameter 'table' (bukan badan JSON):
+        kirim sebagai field form berisi JSON string baris nilai.
+        Balasannya teks gaya PHP, ditampung http_form sebagai raw."""
+        query = urllib.parse.urlencode({"npsn": self.npsn})
+        url = f"http://{self.host}:{self.port}{self.base}/postNilai?{query}"
+        return http_form(url, token=self.token,
+                         data={"table": json.dumps(baris), "npsn": self.npsn})
 
     def sekolah(self):
         return ambil_baris(self.get("getSekolah"))
@@ -421,6 +439,11 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                     gaya = calon
                     print(f"  (gaya kirim yang diterima Dapodik: {gaya})")
                 break
+        if balas_matev is None and "23505" in balasan_terakhir:
+            # Kode 23505 = unique violation: mata evaluasi dengan
+            # id_evaluasi ini sudah tersimpan dari kiriman sebelumnya.
+            print("  (matev sudah ada di Dapodik - lanjut kirim nilai)")
+            balas_matev = {"success": True, "duplikat": True}
         if balas_matev is None:
             laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
                             "jumlah": 0,
@@ -442,12 +465,7 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
                 **audit,
             })
         try:
-            if gaya == "json":
-                balas_nilai = dapodik.post_json("postNilai", {"table": baris})
-            elif gaya == "query":
-                balas_nilai = dapodik.post_query("postNilai", table=json.dumps(baris))
-            else:
-                balas_nilai = dapodik.post("postNilai", table=json.dumps(baris))
+            balas_nilai = dapodik.post_table(baris)
         except RuntimeError as e:
             print(f"  postNilai GAGAL: {e}")
             laporan.append({"pengampu_id": p["pengampu_id"], "sukses": False,
