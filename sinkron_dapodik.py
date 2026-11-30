@@ -22,6 +22,8 @@ Perintah:
   py sinkron_dapodik.py kirim-nilai      kirim nilai rapor FINAL dari
                                          MySchool ke Dapodik
                                          (postMatevRapor + postNilai)
+  py sinkron_dapodik.py cek-nilai        diagnosis: isi matev_rapor &
+                                         nilai_rapor menurut Dapodik
   py sinkron_dapodik.py kirim-nilai --kering
                                          tampilkan paket nilai saja,
                                          TIDAK mengirim ke Dapodik
@@ -201,11 +203,15 @@ class Dapodik:
         return http_form(url, token=self.token, data=params)
 
     def post_json(self, endpoint, objek):
-        """POST dengan badan JSON; npsn di query string seperti GET."""
+        """POST dengan badan JSON; npsn di query string seperti GET.
+        objek boleh dict (npsn ikut disisipkan) atau list apa adanya."""
         query = urllib.parse.urlencode({"npsn": self.npsn})
         url = f"http://{self.host}:{self.port}{self.base}/{endpoint}?{query}"
-        badan = dict(objek)
-        badan.setdefault("npsn", self.npsn)
+        if isinstance(objek, dict):
+            badan = dict(objek)
+            badan.setdefault("npsn", self.npsn)
+        else:
+            badan = objek
         return http_json(url, token=self.token, data=badan)
 
     def post_query(self, endpoint, **params):
@@ -360,6 +366,22 @@ def perintah_sinkron(konfigurasi, kering, pratinjau=False):
             print(f"  {kunci}: {nilai}")
 
 
+def perintah_cek_nilai(konfigurasi):
+    """Diagnosis: tanya balik ke WebService apa isi matev_rapor dan
+    nilai_rapor semester ini menurut Dapodik sendiri."""
+    dapodik = Dapodik(konfigurasi)
+    semester = wajib(konfigurasi, "SEMESTER_DAPODIK")
+    for endpoint in ("getMatevRapor", "getNilaiRapor"):
+        try:
+            hasil = dapodik.get(endpoint, semester_id=semester)
+            baris = ambil_baris(hasil)
+            print(f"{endpoint}: {len(baris)} baris")
+            for b in baris[:3]:
+                print("  ", json.dumps(b, ensure_ascii=False)[:500])
+        except RuntimeError as e:
+            print(f"{endpoint}: GAGAL - {e}")
+
+
 def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
     """Kirim nilai rapor FINAL dari MySchool ke Dapodik.
 
@@ -411,7 +433,7 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
     dapodik = Dapodik(konfigurasi)
     laporan = []
     gaya = None  # gaya kirim yang diterima WebService; dicari pada pengampu pertama
-    gaya_nilai = None  # gaya postNilai: 'larik' (table[i][kolom]) atau 'perbaris'
+    gaya_nilai = None  # gaya postNilai yang diterima: json_list/json_table/larik/perbaris
     for p in paket:
         label = f"{p.get('rombel')} - {p.get('mapel')}"
         print(f"Mengirim {label} ({len(p.get('nilai') or [])} nilai)...")
@@ -486,9 +508,19 @@ def perintah_kirim_nilai(konfigurasi, kering, rombel_saring=None):
             })
         sukses = False
         pesan_nilai = ""
-        for calon in ([gaya_nilai] if gaya_nilai else ["larik", "perbaris"]):
+        for calon in ([gaya_nilai] if gaya_nilai else ["json_list", "json_table", "larik", "perbaris"]):
             try:
-                if calon == "larik":
+                if calon == "json_list":
+                    balas_nilai = dapodik.post_json("postNilai", baris)
+                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
+                    print(f"  postNilai gaya json_list -> {pesan_nilai[:200]}")
+                    sukses = balasan_sukses(balas_nilai)
+                elif calon == "json_table":
+                    balas_nilai = dapodik.post_json("postNilai", {"table": json.dumps(baris)})
+                    pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
+                    print(f"  postNilai gaya json_table -> {pesan_nilai[:200]}")
+                    sukses = balasan_sukses(balas_nilai)
+                elif calon == "larik":
                     balas_nilai = dapodik.post_table_larik(baris)
                     pesan_nilai = json.dumps(balas_nilai, ensure_ascii=False)
                     print(f"  postNilai gaya larik -> {pesan_nilai[:200]}")
@@ -540,6 +572,8 @@ def main():
         elif perintah == "sinkron":
             perintah_sinkron(konfigurasi, kering="--kering" in args,
                              pratinjau="--pratinjau" in args)
+        elif perintah == "cek-nilai":
+            perintah_cek_nilai(konfigurasi)
         elif perintah == "kirim-nilai":
             rombel = None
             if "--rombel" in args:
